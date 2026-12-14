@@ -1,5 +1,6 @@
-// On-board RGB LED patterns. A FreeRTOS software timer fires only when the
-// pattern changes (a heartbeat blip costs ~0.4 wake-ups per second).
+// Onboard RGB LED patterns
+// A FreeRTOS software timer only fires when the LED changes, so a heartbeat
+// blip costs about 0.4 wake-ups per second
 #pragma once
 #include <Arduino.h>
 
@@ -21,8 +22,8 @@ extern const LedPattern kBoot, kWaitingForPhone, kPhoneConnected, kAlertUnacknow
     kAlert, kCancelled, kRejected, kFault, kTest;
 
 void begin();
-// The looping pattern shown when nothing else is playing.
+// Looping pattern shown when nothing else is playing
 void setBackground(const LedPattern& p);
-// Plays a pattern now. A one-shot pattern returns to the background when done.
+// Plays a pattern now (a one-shot pattern goes back to the background when done)
 void play(const LedPattern& p);
 }  // namespace led

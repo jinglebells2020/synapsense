@@ -2,6 +2,7 @@
 
 namespace led {
 namespace {
+// Each step is {color, ms}
 constexpr LedStep kBootSteps[] = {{GREEN, 100}, {OFF, 100}, {GREEN, 100}, {OFF, 100}, {GREEN, 100}, {OFF, 300}};
 constexpr LedStep kWaitingSteps[] = {{BLUE, 15}, {OFF, 4985}};
 constexpr LedStep kConnectedSteps[] = {{GREEN, 15}, {OFF, 4985}};
@@ -20,16 +21,16 @@ const LedPattern* playing = nullptr;
 volatile uint8_t step_index = 0;
 
 void show(uint8_t color) {
-  // The XIAO's RGB LED is active-low.
+  // Common anode, active low: writing LOW turns a color on
   digitalWrite(LED_RED, (color & RED) ? LOW : HIGH);
   digitalWrite(LED_GREEN, (color & GREEN) ? LOW : HIGH);
   digitalWrite(LED_BLUE, (color & BLUE) ? LOW : HIGH);
 }
 
-// Shows the next step and sets the timer for when it ends.
+// Shows the next step and sets the timer for when it ends
 void nextStep() {
   if (playing && step_index >= playing->count) {
-    if (!playing->loop) playing = background;  // one-shot pattern finished
+    if (!playing->loop) playing = background;  // One-shot pattern finished
     step_index = 0;
   }
   if (!playing) {
@@ -38,13 +39,13 @@ void nextStep() {
   }
   const LedStep& step = playing->steps[step_index++];
   show(step.color);
-  timer.setPeriod(step.ms);  // also restarts the one-shot timer
+  timer.setPeriod(step.ms);  // Also restarts the one-shot timer
 }
 
 void onTimer(TimerHandle_t) { nextStep(); }
 }  // namespace
 
-// {steps, how many steps, loop forever?}
+// {steps, number of steps, loop forever?}
 #define COUNT(steps) uint8_t(sizeof(steps) / sizeof(steps[0]))
 const LedPattern kBoot = {kBootSteps, COUNT(kBootSteps), false};
 const LedPattern kWaitingForPhone = {kWaitingSteps, COUNT(kWaitingSteps), true};
@@ -62,6 +63,7 @@ void begin() {
   pinMode(LED_GREEN, OUTPUT);
   pinMode(LED_BLUE, OUTPUT);
   show(OFF);
+  // One-shot timer, the period is set by each step
   timer.begin(100, onTimer, nullptr, false);
 }
 

@@ -1,8 +1,8 @@
 # SynapSense case
 
-Parametric rebuild of the original SolidWorks parts in `original/` (those were mesh-derived
-B-spline surfaces, so they couldn't be edited). Same idea: rounded body with swept lugs,
-slide-in bottom cover, reset pusher, USB plug. Changes:
+We rebuilt the original SolidWorks parts in `original/` as a parametric CadQuery model, since the
+originals were mesh-derived B-spline surfaces and couldn't be edited. The idea is the same: a rounded
+body with swept lugs, a slide-in bottom cover, a reset pusher and a USB plug. We changed the following.
 
 - **Strap:** 20.0 mm between the lugs for a 19 mm strap on 20 mm spring bars. Ø1.1 mm through-holes,
   bar centre 2 mm above the wrist side.
@@ -20,7 +20,7 @@ Size: 34.0 × 24.8 × 20.5 mm. It's tall because of the full-length pins. Trimmi
 ## Check these before printing
 
 The model uses estimates for the board. Measure yours and change the top of `synapsense_case.py`
-if they differ:
+if they differ.
 
 | What | Value used | Parameter |
 |---|---|---|

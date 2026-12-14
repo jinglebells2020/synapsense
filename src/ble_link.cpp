@@ -4,7 +4,7 @@
 
 namespace ble {
 namespace {
-// 7a3e000X-5c1f-4d2b-9a61-53594e415053, in Bluefruit's little-endian byte order.
+// 128-bit UUIDs 7a3e000X-5c1f-4d2b-9a61-53594e415053, written in little-endian byte order
 #define SYNAPSENSE_UUID(x) {0x53, 0x50, 0x41, 0x4e, 0x59, 0x53, 0x61, 0x9a, 0x2b, 0x4d, 0x1f, 0x5c, x, 0x00, 0x3e, 0x7a}
 const uint8_t kServiceUuid[16] = SYNAPSENSE_UUID(0x01);
 const uint8_t kAlertUuid[16] = SYNAPSENSE_UUID(0x02);
@@ -22,10 +22,10 @@ BLEBas battery;
 
 void (*wakeMainLoop)() = nullptr;
 volatile Command pending = Command::None;
-volatile bool alert_missed = false;  // an alert went out while no phone was listening
+volatile bool alert_missed = false;  // An alert went out while no phone was listening
 
 void onCommand(uint16_t, BLECharacteristic*, uint8_t* data, uint16_t len) {
-  char text[24] = {0};  // data has no 0 at the end, so copy it into a 0-filled buffer
+  char text[24] = {0};  // data has no null at the end, so copy it into a zeroed buffer
   if (len > sizeof(text) - 1) len = sizeof(text) - 1;
   memcpy(text, data, len);
   const Command c = parseCommand(text);
@@ -34,7 +34,7 @@ void onCommand(uint16_t, BLECharacteristic*, uint8_t* data, uint16_t len) {
   if (wakeMainLoop) wakeMainLoop();
 }
 
-// When a phone subscribes to alerts, hand over the one it missed.
+// When a phone subscribes to alerts, send the one it missed
 void onAlertSubscribe(uint16_t conn, BLECharacteristic* chr, uint16_t value) {
   if (!(value & BLE_GATT_HVX_NOTIFICATION) || !alert_missed) return;
   char text[128] = {0};
@@ -43,7 +43,7 @@ void onAlertSubscribe(uint16_t conn, BLECharacteristic* chr, uint16_t value) {
 }
 
 void onConnect(uint16_t conn) {
-  Bluefruit.Connection(conn)->requestMtuExchange(247);  // room for long text
+  Bluefruit.Connection(conn)->requestMtuExchange(247);  // Room for long text (default payload is only 20 bytes)
   if (wakeMainLoop) wakeMainLoop();
 }
 
@@ -51,6 +51,7 @@ void onDisconnect(uint16_t, uint8_t) {
   if (wakeMainLoop) wakeMainLoop();
 }
 
+// Sets up one characteristic: phone can write commands, everything else is read/notify
 void addCharacteristic(BLECharacteristic& c, uint8_t props, const char* name, const char* initial) {
   c.setProperties(props);
   if (props & (CHR_PROPS_WRITE | CHR_PROPS_WRITE_WO_RESP))
@@ -58,7 +59,7 @@ void addCharacteristic(BLECharacteristic& c, uint8_t props, const char* name, co
   else
     c.setPermission(SECMODE_OPEN, SECMODE_NO_ACCESS);
   c.setMaxLen(128);
-  c.setUserDescriptor(name);  // the name nRF Connect shows
+  c.setUserDescriptor(name);  // Name shown in nRF Connect
   c.begin();
   if (initial) c.write(initial);
 }
@@ -66,10 +67,11 @@ void addCharacteristic(BLECharacteristic& c, uint8_t props, const char* name, co
 
 void begin(void (*wake)()) {
   wakeMainLoop = wake;
-  Bluefruit.configPrphBandwidth(BANDWIDTH_MAX);  // allow long notifications
+  // Config calls have to come before Bluefruit.begin()
+  Bluefruit.configPrphBandwidth(BANDWIDTH_MAX);  // Allow long notifications
   Bluefruit.begin();
-  Bluefruit.autoConnLed(false);  // the LED is ours
-  Bluefruit.setTxPower(0);
+  Bluefruit.autoConnLed(false);  // We drive the LED ourselves
+  Bluefruit.setTxPower(0);  // 0 dBm
   Bluefruit.setName("SynapSense");
   Bluefruit.Periph.setConnectCallback(onConnect);
   Bluefruit.Periph.setDisconnectCallback(onDisconnect);
@@ -80,6 +82,7 @@ void begin(void (*wake)()) {
   battery.begin();
   battery.write(100);
 
+  // Service first, then its characteristics
   service.begin();
   addCharacteristic(alertChar, CHR_PROPS_READ | CHR_PROPS_NOTIFY, "Alert", "no events");
   alertChar.setCccdWriteCallback(onAlertSubscribe);
@@ -89,14 +92,15 @@ void begin(void (*wake)()) {
                     nullptr);
   commandChar.setWriteCallback(onCommand);
 
+  // Advertising: service UUID in the packet, name in the scan response
   Bluefruit.Advertising.addFlags(BLE_GAP_ADV_FLAGS_LE_ONLY_GENERAL_DISC_MODE);
   Bluefruit.Advertising.addTxPower();
   Bluefruit.Advertising.addService(service);
   Bluefruit.ScanResponse.addName();
   Bluefruit.Advertising.restartOnDisconnect(true);
-  Bluefruit.Advertising.setInterval(160, 1636);  // 100 ms for the first 30 s, then ~1 s
+  Bluefruit.Advertising.setInterval(160, 1636);  // 100 ms for the first 30 s, then about 1 s
   Bluefruit.Advertising.setFastTimeout(30);
-  Bluefruit.Advertising.start(0);
+  Bluefruit.Advertising.start(0);  // 0 = advertise forever
 }
 
 bool connected() { return Bluefruit.connected() > 0; }
@@ -126,6 +130,6 @@ Command takeCommand() {
 void advertiseFast() {
   if (connected()) return;
   Bluefruit.Advertising.stop();
-  Bluefruit.Advertising.start(0);  // restarting begins with the fast interval
+  Bluefruit.Advertising.start(0);  // Restarting begins with the fast interval
 }
 }  // namespace ble

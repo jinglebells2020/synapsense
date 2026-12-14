@@ -1,11 +1,12 @@
-// SynapSense firmware: wrist-worn tonic-clonic seizure detection prototype.
-// Educational prototype.
+// SynapSense firmware: wrist-worn tonic-clonic seizure alert (educational prototype)
+// Board: XIAO nRF52840 Sense (Arduino framework, Adafruit core)
 //
-//   IMU FIFO --INT1, 1/s--> drainImu() --> 30 s ring buffer (copied at each alert)
-//                                      \-> FeatureExtractor (4 s window, every 1 s)
-//                                           \-> Detector --> LED + BLE + USB serial
+// Once a second the IMU FIFO raises INT1 and drainImu() reads 52 samples
+// Each sample goes into a 30 s ring buffer (copied at each alert) and into the
+// feature extractor (4 s window, every 1 s), then the detector decides what the
+// LED, BLE and USB serial should say
 //
-// USB serial (115200): status, test, cancel, ack, stream [on|off], feat [on|off], dump, log
+// USB serial commands (115200): status, test, cancel, ack, stream [on|off], feat [on|off], dump, log
 #include <Arduino.h>
 
 #include "ble_link.h"
@@ -17,24 +18,25 @@
 #include "sample_ring.h"
 
 namespace {
-constexpr int kRecentSamples = 30 * FeatureExtractor::kFs;  // 30 s
-constexpr uint32_t kImuStallMs = 3000;
+constexpr int kRecentSamples = 30 * FeatureExtractor::kFs;  // 30 s at 52 Hz = 1560 samples
+constexpr uint32_t kImuStallMs = 3000;  // No IMU data for 3 s = stalled
 constexpr uint32_t kBatteryEveryMs = 60000;
 constexpr uint32_t kStatusEveryMs = 30000;
 
+// Fault flags, one bit each
 enum Fault : uint8_t {
   FAULT_IMU_MISSING = 1,
   FAULT_IMU_STALL = 2,
-  FAULT_FIFO_OVERRUN = 4,  // reported once, then cleared
-  FAULT_CLIPPING = 8,      // reported once, then cleared
+  FAULT_FIFO_OVERRUN = 4,  // Reported once, then cleared
+  FAULT_CLIPPING = 8,      // Reported once, then cleared
   FAULT_LOW_BATTERY = 16,
 };
 
 Imu imu;
 FeatureExtractor extractor;
 Detector detector;
-SampleRing<RawSample, kRecentSamples> recent;  // the last 30 s, always running
-RawSample snapshot[kRecentSamples];            // copy of `recent` taken at the last alert
+SampleRing<RawSample, kRecentSamples> recent;  // Last 30 s, always running
+RawSample snapshot[kRecentSamples];            // Copy of recent taken at the last alert
 size_t snapshot_len = 0;
 uint32_t snapshot_ms = 0;
 
@@ -44,7 +46,7 @@ struct LogEntry {
 };
 SampleRing<LogEntry, 16> event_log;
 
-SemaphoreHandle_t wake;  // given by the IMU interrupt and the BLE callbacks
+SemaphoreHandle_t wake;  // Given by the IMU interrupt and the BLE callbacks
 uint8_t faults = 0;
 uint8_t reported_faults = 0;
 uint16_t alert_count = 0;
@@ -58,6 +60,7 @@ float battery_v = 0;
 uint8_t battery_pct = 0;
 Activity activity = Activity::Still;
 
+// INT1 ISR: only gives the semaphore, the loop does the work
 void wakeFromIsr() {
   BaseType_t higher_priority_woken = pdFALSE;
   xSemaphoreGiveFromISR(wake, &higher_priority_woken);
@@ -65,14 +68,15 @@ void wakeFromIsr() {
 }
 void wakeFromTask() { xSemaphoreGive(wake); }
 
+// Raw counts -> g and dps
 Sample toSample(const RawSample& r) {
   return {r.a[0] * Imu::kAccelG, r.a[1] * Imu::kAccelG, r.a[2] * Imu::kAccelG,
           r.g[0] * Imu::kGyroDps, r.g[1] * Imu::kGyroDps, r.g[2] * Imu::kGyroDps};
 }
 
-// ---------- battery and status ----------
+// ---------- Battery and status ----------
 
-// Rough LiPo charge from its resting voltage.
+// Rough LiPo charge from its resting voltage
 uint8_t lipoPercent(float v) {
   static const float table[][2] = {{4.20f, 100}, {4.10f, 90}, {4.00f, 78}, {3.90f, 62}, {3.80f, 45},
                                    {3.70f, 28},  {3.60f, 12}, {3.50f, 4},  {3.30f, 0}};
@@ -87,20 +91,23 @@ uint8_t lipoPercent(float v) {
 }
 
 void readBattery() {
-  // 1M / 510k divider into P0.31. VBAT_ENABLE (P0.14) stays LOW all the time:
-  // driving it HIGH would put the full battery voltage on the ADC pin.
+  // 1M / 510k divider into P0.31
+  // VBAT_ENABLE (P0.14) stays LOW all the time, driving it HIGH would put the
+  // full battery voltage on the ADC pin
   analogReference(AR_INTERNAL_2_4);
   analogReadResolution(12);
   uint32_t sum = 0;
-  for (int i = 0; i < 8; i++) sum += analogRead(PIN_VBAT);
+  for (int i = 0; i < 8; i++) sum += analogRead(PIN_VBAT);  // Average of 8 readings
   analogReference(AR_DEFAULT);
+  // counts / 4096 * 2.4 V reference * divider ratio
   battery_v = (sum / 8.0f) / 4096.0f * 2.4f * (1510.0f / 510.0f);
   battery_pct = lipoPercent(battery_v);
-  const bool low = battery_v > 2.5f && battery_v < 3.45f;  // below 2.5 V = no battery
+  const bool low = battery_v > 2.5f && battery_v < 3.45f;  // Below 2.5 V = no battery
   faults = low ? (faults | FAULT_LOW_BATTERY) : (faults & ~FAULT_LOW_BATTERY);
   ble::setBattery(battery_pct);
 }
 
+// Sends the status line to the phone and USB serial
 void publishStatus() {
   static const struct {
     uint8_t bit;
@@ -122,7 +129,7 @@ void publishStatus() {
   last_status_ms = millis();
 }
 
-// The background LED pattern shows the most important thing going on.
+// The background LED pattern shows the most important thing going on
 void updateLed() {
   const DetState state = detector.state();
   if (state == DetState::Alert) led::setBackground(led::kAlert);
@@ -133,12 +140,12 @@ void updateLed() {
   else led::setBackground(led::kWaitingForPhone);
 }
 
-// ---------- detector events -> LED, phone, serial ----------
+// ---------- Detector events -> LED, phone, serial ----------
 
 void handleEvent(const DetEvent& e, const char* cancelled_by) {
   if (e.type == EventType::None) return;
   if (e.type == EventType::CancelRejected) {
-    // Not an alert: tell the wearer with the LED and note it on the status channel.
+    // Not an alert: tell the wearer with the LED and note it on the Status channel
     led::play(led::kRejected);
     ble::sendStatus("Cancel ignored: hold the wrist still, then double-tap (pre-alert only)");
     if (Serial) Serial.println("EVENT CANCEL_REJECTED");
@@ -184,6 +191,7 @@ void handleEvent(const DetEvent& e, const char* cancelled_by) {
   updateLed();
 }
 
+// Runs every second with a new feature window
 void onFeatures(const Features& f, uint32_t now) {
   activity = detector.classify(f);
   handleEvent(detector.update(f, now), "");
@@ -197,12 +205,13 @@ void onFeatures(const Features& f, uint32_t now) {
   if (stream_features && Serial) Serial.printf("FEAT %s\n", live);
 }
 
+// Cancel from a double-tap or the phone
 void cancel(CancelSource source) {
   const DetState state = detector.state();
   if (state == DetState::PreAlert || state == DetState::Alert) {
     handleEvent(detector.requestCancel(source, millis()), source == CancelSource::Tap ? "double-tap" : "phone");
   } else if (alert_unacknowledged) {
-    // Outside an event, a cancel acknowledges the last alert.
+    // Outside an event, a cancel acknowledges the last alert
     alert_unacknowledged = false;
     led::play(led::kCancelled);
     updateLed();
@@ -241,6 +250,7 @@ void startImu() {
   last_imu_data_ms = millis();
 }
 
+// Reads everything waiting in the IMU FIFO
 void drainImu() {
   static RawSample batch[64];
   int n;
@@ -264,6 +274,7 @@ void drainImu() {
 
 // ---------- USB serial ----------
 
+// Prints the 30 s saved at the last alert as CSV
 void printSnapshot() {
   if (!snapshot_len) {
     Serial.println("no alert snapshot yet");
@@ -285,7 +296,7 @@ void printLog() {
   }
 }
 
-// "word on" / "word off" set the switch; the bare word toggles it.
+// "word on" / "word off" set the switch, the bare word toggles it
 bool onOff(const char* line, bool current) {
   const char* arg = strchr(line, ' ');
   if (arg && !strcmp(arg + 1, "on")) return true;
@@ -293,6 +304,7 @@ bool onOff(const char* line, bool current) {
   return !current;
 }
 
+// Reads one line at a time from USB serial
 void handleSerial() {
   static char line[32];
   static uint8_t len = 0;
@@ -329,9 +341,9 @@ void setup() {
   Serial.begin(115200);
   wake = xSemaphoreCreateBinary();
 
-  pinMode(PIN_PDM_PWR, OUTPUT);  // microphone unused: keep it off
+  pinMode(PIN_PDM_PWR, OUTPUT);  // Microphone unused, keep it off
   digitalWrite(PIN_PDM_PWR, LOW);
-  pinMode(VBAT_ENABLE, OUTPUT);  // see readBattery()
+  pinMode(VBAT_ENABLE, OUTPUT);  // See readBattery()
   digitalWrite(VBAT_ENABLE, LOW);
 
   led::begin();
@@ -347,10 +359,10 @@ void setup() {
 }
 
 void loop() {
-  xSemaphoreTake(wake, pdMS_TO_TICKS(1000));  // sleep until the IMU or BLE wakes us (max 1 s)
+  xSemaphoreTake(wake, pdMS_TO_TICKS(1000));  // Sleep until the IMU or BLE wakes us (max 1 s)
 
   if (!(faults & FAULT_IMU_MISSING)) drainImu();
-  if (millis() - last_imu_data_ms > kImuStallMs) {  // no data for 3 s: restart the IMU
+  if (millis() - last_imu_data_ms > kImuStallMs) {  // No data for 3 s: restart the IMU
     faults |= FAULT_IMU_STALL;
     startImu();
   }
@@ -359,7 +371,7 @@ void loop() {
   if (Serial) handleSerial();
   else stream_raw = stream_features = false;  // USB gone: stop streaming
 
-  // Read the clock after the work above: it may have updated the timestamps.
+  // Read the clock after the work above, it may have updated the timestamps
   const uint32_t now = millis();
   if (now - last_battery_ms >= kBatteryEveryMs) {
     last_battery_ms = now;
@@ -372,6 +384,6 @@ void loop() {
   }
   updateLed();
 
-  // INT1 stays high while data is waiting: if so, go round again without sleeping.
+  // INT1 stays high while data is waiting, so go around again without sleeping
   if (imu.interruptPending()) xSemaphoreGive(wake);
 }

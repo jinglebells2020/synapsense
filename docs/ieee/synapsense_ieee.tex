@@ -3,6 +3,7 @@
 \documentclass[conference,letterpaper,9pt]{IEEEtran}
 \usepackage[T1]{fontenc}
 \usepackage{newtxtext,newtxmath}  % Times, as in IEEE templates
+\usepackage[letterpaper,top=0.65in,bottom=0.75in,left=0.625in,right=0.625in,columnsep=0.2in]{geometry}
 \usepackage{amsmath}
 \usepackage{graphicx}
 \usepackage{xcolor}
@@ -26,41 +27,42 @@
 \maketitle
 
 \begin{abstract}
-SynapSense is a wrist-worn prototype that detects the convulsive phase of tonic--clonic seizures and alerts a paired
-phone over Bluetooth Low Energy (BLE). Its rule-based IMU classifier stayed quiet in everyday wear and alerted
-18\,s into a simulated convulsion.
+SynapSense is a watch that detects tonic--clonic seizures and alerts a phone over Bluetooth Low Energy (BLE).
+Its rule-based classifier did not alert during normal wear, and it alerted 18\,s into a simulated seizure.
 \end{abstract}
 
 \section{What It Detects}
-Tonic--clonic seizures cause sustained, rhythmic limb jerking~\cite{cdc,ef,ilae}, and wrist motion sensing is the
-best-supported noninvasive way to detect them~\cite{aes,meta}. SynapSense targets that clonic
-phase: \emph{strong, regular 2--8\,Hz arm jerking with wrist rotation, for about 8\,s or more}. It does not detect absence, focal-aware, atonic or other low-motion seizures, warn before the
-convulsion or diagnose epilepsy.
+Tonic--clonic seizures cause strong, rhythmic jerking of the arms~\cite{cdc,ef,ilae}, and wrist motion is the
+best-supported way to detect them without electrodes~\cite{aes,meta}. Our watch looks for regular 2--8\,Hz
+jerking with wrist rotation that lasts about 8\,s or more. It does not detect seizures without strong shaking,
+like absence, focal-aware or atonic seizures. It also cannot warn before the shaking starts or diagnose epilepsy.
 
 \section{System Design}
-The XIAO nRF52840 Sense (LSM6DS3TR-C IMU) and a 90\,mAh LiPo sit in a 3D-printed case on a 19\,mm strap
-(Fig.~\ref{fig:main}a--b); firmware is Arduino on PlatformIO. The IMU's FIFO buffers accelerometer ($\pm$8\,g) and
-gyroscope ($\pm$2000\,\dps) samples at 52\,Hz and interrupts once a second; the MCU sleeps (FreeRTOS tickless
-idle) in between. A RAM ring buffer holds the last 30\,s of raw data, frozen as a snapshot at every alert.
-Power savers: FFT once a second, gyro in normal mode, microphone off, slower BLE advertising after 30\,s.
+The watch is a XIAO nRF52840 Sense (LSM6DS3TR-C IMU) and a 90\,mAh LiPo in a 3D-printed case on a 19\,mm
+strap (Fig.~\ref{fig:main}a--b). We wrote the firmware in Arduino on PlatformIO. The IMU stores accelerometer
+($\pm$8\,g) and gyroscope ($\pm$2000\,\dps) samples at 52\,Hz in its FIFO and interrupts once a second. The CPU
+sleeps in between (FreeRTOS tickless idle). A ring buffer keeps the last 30\,s of data and saves a copy at every alert. To save power,
+the FFT runs once a second, the gyro is in low-power mode, the mic is off, and BLE advertising slows down
+after 30\,s.
 
 \section{Detection Algorithm}
-After a 0.5-Hz high-pass filter, each 4-s window (recomputed every second; 256-point FFT, three axes' spectra
-summed) gives, for accelerometer ($a$) and gyroscope ($\omega$), the RMS, dominant frequency $f$ and rhythm $\rho$: the
-share of 0.6--15\,Hz power at the peak and its second harmonic. A window is a \emph{candidate} when
+We first high-pass filter the data at 0.5\,Hz to remove gravity. Every second, we take the last 4\,s and run
+a 256-point FFT on each axis and add the three spectra together. For the accelerometer ($a$) and gyroscope ($\omega$), we get the RMS, the dominant
+frequency $f$, and the rhythm $\rho$, which is how much of the 0.6--15\,Hz motion is at the peak or twice it.
+A window is a \emph{candidate} when
 \begin{equation}
 \begin{aligned}
 c ={} & [a_{\mathrm{rms}} \ge 0.3\,\mathrm{g}] \land [\omega_{\mathrm{rms}} \ge 100\,^\circ\!/\mathrm{s}]\\
 & \land [f_a, f_\omega \in [2,8]\,\mathrm{Hz}] \land [\rho_a, \rho_\omega \ge 0.3]
 \end{aligned}
 \end{equation}
-and the newest second alone reaches 70\% of both RMS limits. Eight candidates in the last ten windows start a
-PRE-ALERT; with no cancel, the ALERT follows 10\,s later with confidence
+and the newest second reaches 70\% of both RMS limits. 8 candidates in the last 10 windows start a
+PRE-ALERT. If nobody cancels, the ALERT is sent 10\,s later with a confidence of
 \begin{equation}
 C = 100\left(0.6\,\tfrac{n}{10} + 0.4\min\!\left(1, \tfrac{\bar\rho}{0.6}\right)\right)\%,
 \end{equation}
-where $n$ is the candidate count and $\bar\rho$ their mean rhythm. Updates follow every 30\,s; ENDED is sent after
-15\,s without rhythm (looser thresholds: hysteresis), then a 60-s cooldown: one alert per seizure.
+where $n$ is the number of candidates and $\bar\rho$ is their average rhythm. Updates are sent every 30\,s.
+ENDED is sent after 15\,s without shaking, using looser thresholds (hysteresis) so a short pause doesn't end it early. Then a 60\,s cooldown makes sure one seizure gives one alert.
 
 \section{Avoiding False Alarms}
 \begin{figure}[t]
@@ -71,19 +73,19 @@ where $n$ is the candidate count and $\bar\rho$ their mean rhythm. Updates follo
 \photo{photo_top.jpg}{(a)}\hfill\photo{photo_side.jpg}{(b)}\\[3pt]
 \includegraphics[width=\columnwidth]{fig_recording.pdf}
 \caption{(a) Top and (b) side view (34$\times$25$\times$20.5\,mm case, USB-C port on the side). (c) Wrist
-recording replayed through the detector; shading: pre-alert, then alert.}
+recording replayed through the detector, shaded at pre-alert and alert.}
 \label{fig:main}
 \end{figure}
-\emph{Several features at once:} walking and running arm swing (1--1.5\,Hz) fails the band test, tooth brushing and
-clapping fail the rotation or rhythm test, and brief bursts such as waving fail the 8-of-10 test. \emph{Two-stage
-alert:} a double-tap (the IMU's tap engine) cancels a pre-alert only while the wrist is steady, since clonic jerks can
-resemble taps and a seizure must never cancel its own alert; no response means the alert is sent. \emph{Faults kept
-apart:} IMU failure, FIFO overrun, clipping and low battery go to a separate Status channel.
+All the tests have to pass at once. Walking and running (1--1.5\,Hz) fail the frequency test, brushing teeth and
+clapping fail the rotation or rhythm test, and short bursts like waving fail the 8-of-10 test. A double-tap
+cancels a pre-alert only if the wrist is still, because seizure jerks can look like taps and a seizure should never cancel its own alert. If nobody
+cancels, the alert is sent. Device faults (IMU failure, FIFO overrun, clipping, low battery) go to a separate
+Status channel.
 
 \section{Using the Device}
-Wear it snug and charge it over USB-C (about 2\,h). In nRF Connect, connect to \textsf{SynapSense}, subscribe to
-Alert and Status (as text) in service \texttt{7A3E0001-\ldots}, and write \texttt{test}, \texttt{cancel},
-\texttt{ack} or \texttt{status} to Command. LED signals are in Table~\ref{tab:led}.
+Wear it snug and charge it over USB-C (about 2\,h). In nRF Connect, open service \texttt{7A3E0001-\ldots}, subscribe to Alert and Status (as text)
+and write \texttt{test}, \texttt{cancel}, \texttt{ack} or \texttt{status} to Command. Table~\ref{tab:led} shows
+the LED signals.
 
 \begin{table}[t]
 \caption{LED Signals}
@@ -106,11 +108,11 @@ Purple double blink & sensor fault\\
 \end{table}
 
 \section{Evaluation and Limits}
-A real wrist recording replayed on a PC gives the same events as the board (Fig.~\ref{fig:main}c): 3.5\,min of
-wearing and handling gave no candidates, and a 48-s forearm shake at 4--6\,Hz gave a pre-alert after 8\,s and one
-alert (94\% confidence) after 18\,s. Limits:
-thresholds come from simulated shaking, not clinical data; vigorous rhythmic activity can cause a (cancellable)
-pre-alert; only a connected phone gets alerts.
+We ran a real wrist recording through the detector on a PC and got the same results as the board
+(Fig.~\ref{fig:main}c). 3.5\,min of normal wear gave no candidates. A 48\,s shake at 4--6\,Hz gave a pre-alert
+at 8\,s and one alert (94\%) at 18\,s. In a live test with the phone, we got the pre-alert at 7\,s and the alert
+at 17\,s. Our thresholds come from simulated shaking, not real seizures, hard rhythmic activity can cause a
+pre-alert, and only a connected phone gets alerts.
 
 \begin{thebibliography}{5}
 \bibitem{cdc} CDC, ``Types of seizures,'' May 2024. [Online].

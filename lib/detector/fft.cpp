@@ -3,6 +3,7 @@
 #include <math.h>
 
 Fft::Fft() {
+  // Twiddle factors e^(-j 2 pi i / N), computed once
   const float kTwoPi = 6.28318530718f;
   for (int i = 0; i < kN / 2; i++) {
     cos_[i] = cosf(kTwoPi * i / kN);
@@ -11,7 +12,7 @@ Fft::Fft() {
 }
 
 void Fft::forward(float* re, float* im) const {
-  // Bit-reversal permutation.
+  // Bit-reversal reordering
   for (int i = 1, j = 0; i < kN; i++) {
     int bit = kN >> 1;
     for (; j & bit; bit >>= 1) j ^= bit;
@@ -21,7 +22,7 @@ void Fft::forward(float* re, float* im) const {
       t = im[i]; im[i] = im[j]; im[j] = t;
     }
   }
-  // Butterflies.
+  // Butterflies, doubling the length each pass
   for (int len = 2; len <= kN; len <<= 1) {
     const int half = len >> 1;
     const int step = kN / len;

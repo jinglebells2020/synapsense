@@ -1,5 +1,5 @@
-// Runs a recorded CSV (from tools/monitor.py --raw) through the exact same
-// feature extractor + detector as the firmware, on the Mac.
+// Runs a recorded CSV (from tools/monitor.py --raw) through the same
+// feature extractor + detector as the firmware, on a computer
 //
 //   make -C tools replay && tools/replay recordings/raw/shake1.csv
 //   tools/replay rec.csv --quiet          # events only

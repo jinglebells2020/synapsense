@@ -81,8 +81,8 @@ uint8_t Detector::candidateCount() const {
   return count;
 }
 
-// 60% persistence (share of recent windows that were candidates)
-// + 40% quality (how clean the rhythm was in those windows).
+// Confidence = 60% persistence (share of recent windows that were candidates)
+//            + 40% quality (how clean the rhythm was in those windows)
 uint8_t Detector::confidence() const {
   float quality_sum = 0;
   int count = 0;
@@ -122,10 +122,10 @@ void Detector::clearHistory() {
 DetEvent Detector::update(const Features& f, uint32_t now_ms) {
   const bool candidate = isCandidate(f);
   ongoing_ = isOngoing(f);
-  // A tap is only trusted when the wrist shows no rhythm and no strong rotation.
+  // A tap is only trusted when the wrist shows no rhythm and no strong rotation
   steady_ = !ongoing_ && f.gyr_rms < cfg_.gyr_rms_min * cfg_.ongoing_scale;
 
-  // Move the history back by one second; the newest window goes in front.
+  // Move the history back by one second, the newest window goes in front
   for (int age = kMaxWindows - 1; age > 0; age--) {
     was_candidate_[age] = was_candidate_[age - 1];
     quality_[age] = quality_[age - 1];
@@ -137,7 +137,7 @@ DetEvent Detector::update(const Features& f, uint32_t now_ms) {
   switch (state_) {
     case DetState::Idle: {
       if (candidateCount() < cfg_.confirm_min) break;
-      // The motion began at the oldest candidate window in the confirm span.
+      // The motion began at the oldest candidate window in the confirm span
       int oldest = 0;
       for (int age = 0; age < cfg_.confirm_windows; age++)
         if (was_candidate_[age]) oldest = age;
@@ -147,8 +147,8 @@ DetEvent Detector::update(const Features& f, uint32_t now_ms) {
       return makeEvent(EventType::PreAlert, now_ms, confidence());
     }
     case DetState::PreAlert:
-      // No cancel in time -> alert, even if the motion has stopped: the wearer
-      // may be unable to respond.
+      // No cancel in time -> alert, even if the motion has stopped
+      // (the wearer may be unable to respond)
       if (!elapsed(state_start_ms_, now_ms, cfg_.cancel_window_s)) break;
       state_ = DetState::Alert;
       state_start_ms_ = last_update_ms_ = now_ms;
@@ -160,7 +160,7 @@ DetEvent Detector::update(const Features& f, uint32_t now_ms) {
       quiet_s_ = ongoing_ ? 0 : quiet_s_ + 1;
       if (quiet_s_ >= cfg_.end_quiet_s) {
         DetEvent e = makeEvent(EventType::Ended, now_ms, alert_confidence_);
-        e.duration_s = e.duration_s > quiet_s_ ? e.duration_s - quiet_s_ : 0;  // minus the quiet tail
+        e.duration_s = e.duration_s > quiet_s_ ? e.duration_s - quiet_s_ : 0;  // Minus the quiet tail
         enterCooldown(now_ms);
         return e;
       }
@@ -183,7 +183,7 @@ DetEvent Detector::update(const Features& f, uint32_t now_ms) {
 DetEvent Detector::requestCancel(CancelSource source, uint32_t now_ms) {
   if (state_ != DetState::PreAlert && state_ != DetState::Alert) return DetEvent();
   const uint8_t conf = state_ == DetState::Alert ? alert_confidence_ : confidence();
-  // A seizure must never cancel its own alert.
+  // A seizure must never cancel its own alert
   const bool tap_allowed = state_ == DetState::PreAlert && steady_;
   if (source == CancelSource::Tap && !tap_allowed) return makeEvent(EventType::CancelRejected, now_ms, conf);
   DetEvent e = makeEvent(EventType::Cancelled, now_ms, conf);

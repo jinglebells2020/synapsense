@@ -1,5 +1,5 @@
-// Text commands. The same words work from the phone (BLE Command
-// characteristic) and from USB serial.
+// Text commands, the same words work from the phone (BLE Command
+// characteristic) and from USB serial
 #pragma once
 #include <ctype.h>
 #include <stdint.h>
@@ -7,8 +7,8 @@
 
 enum class Command : uint8_t { None, Cancel, Ack, Test, Status };
 
-// "cancel", "ack", "test", "status", or just their first letter.
-// Case and trailing spaces/newlines are ignored.
+// "cancel", "ack", "test", "status", or just their first letter
+// Case and trailing spaces/newlines are ignored
 inline Command parseCommand(const char* text) {
   char word[16] = {0};
   size_t n = 0;

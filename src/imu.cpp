@@ -4,7 +4,7 @@
 
 namespace {
 constexpr uint8_t kAddress = 0x6A;
-// Registers (LSM6DS3TR-C datasheet, section 9).
+// Register addresses (LSM6DS3TR-C datasheet, section 9)
 constexpr uint8_t FIFO_CTRL1 = 0x06, FIFO_CTRL2 = 0x07, FIFO_CTRL3 = 0x08, FIFO_CTRL4 = 0x09,
                   FIFO_CTRL5 = 0x0A, INT1_CTRL = 0x0D, WHO_AM_I = 0x0F, CTRL1_XL = 0x10,
                   CTRL2_G = 0x11, CTRL3_C = 0x12, CTRL7_G = 0x16, TAP_SRC = 0x1C,
@@ -13,9 +13,10 @@ constexpr uint8_t FIFO_CTRL1 = 0x06, FIFO_CTRL2 = 0x07, FIFO_CTRL3 = 0x08, FIFO_
                   MD1_CFG = 0x5E;
 constexpr int kWordsPerSample = 6;  // gx gy gz ax ay az, 16 bits each
 constexpr int kBytesPerSample = 2 * kWordsPerSample;
-constexpr int kSamplesPerRead = 5;  // 60 bytes per I2C read (Wire's buffer is 64)
+constexpr int kSamplesPerRead = 5;  // 60 bytes per I2C read (the Wire buffer is 64)
 }  // namespace
 
+// One register write: [register][value]
 bool Imu::write(uint8_t reg, uint8_t value) {
   Wire1.beginTransmission(kAddress);
   Wire1.write(reg);
@@ -29,6 +30,7 @@ uint8_t Imu::read(uint8_t reg) {
   return value;
 }
 
+// Burst read starting at reg (repeated START between the address and the read)
 bool Imu::readBytes(uint8_t reg, uint8_t* buf, uint8_t len) {
   Wire1.beginTransmission(kAddress);
   Wire1.write(reg);
@@ -39,7 +41,7 @@ bool Imu::readBytes(uint8_t reg, uint8_t* buf, uint8_t len) {
 }
 
 bool Imu::begin() {
-  // The sensor is powered from a GPIO pin (P1.08): give it high drive strength.
+  // The IMU is powered from a GPIO pin (P1.08), so set that pin to high drive strength
   pinMode(PIN_LSM6DS3TR_C_POWER, OUTPUT);
   const uint32_t pin = g_ADigitalPinMap[PIN_LSM6DS3TR_C_POWER];
   NRF_GPIO_Type* port = pin >= 32 ? NRF_P1 : NRF_P0;
@@ -48,49 +50,104 @@ bool Imu::begin() {
   digitalWrite(PIN_LSM6DS3TR_C_POWER, HIGH);
   delay(20);
 
+  // Internal I2C bus at 400 kHz, then check the chip ID
   Wire1.begin();
   Wire1.setClock(400000);
   if (read(WHO_AM_I) != 0x6A) return false;
 
-  write(CTRL3_C, 0x01);  // software reset
+  // Software reset
+  write(CTRL3_C, 0b00000001);
   delay(10);
-  write(CTRL3_C, 0x44);  // block data update (no half-old samples) + address auto-increment
 
-  write(CTRL1_XL, 0x6C);  // accel 416 Hz (fast enough for the tap engine), +/-8 g
-  write(CTRL2_G, 0x3C);   // gyro 52 Hz, 2000 dps
-  write(CTRL7_G, 0x80);   // gyro normal mode instead of high-performance: less power
+  write(CTRL3_C, 0b01000100);
+  //               x - No reboot
+  //                x - Block data update (no half-old samples)
+  //                 xxx - INT active high, push-pull, SPI 4-wire (defaults)
+  //                    x - Address auto-increment
+  //                     xx - Little endian, no reset
 
-  // FIFO: both sensors at 52 Hz, continuous, interrupt when 1 s of samples is waiting.
+  write(CTRL1_XL, 0b01101100);
+  //                xxxx - Accel 416 Hz (fast enough for the tap engine)
+  //                    xx - +/-8 g
+  //                      xx - Default filter
+
+  write(CTRL2_G, 0b00111100);
+  //               xxxx - Gyro 52 Hz
+  //                   xx - 2000 dps
+  //                     xx - Unused
+
+  write(CTRL7_G, 0b10000000);
+  //               x - Gyro normal mode instead of high-performance (less power)
+  //                xxxxxxx - Gyro high-pass filter off
+
+  // FIFO: interrupt when 52 samples (1 s) are waiting
   const uint16_t threshold_words = kSamplesPerInterrupt * kWordsPerSample;
-  write(FIFO_CTRL5, 0x00);  // bypass mode: empties the FIFO
+  // Bypass mode first, which empties the FIFO
+  write(FIFO_CTRL5, 0b00000000);
+  // Threshold, low 8 bits then high 3 bits
   write(FIFO_CTRL1, threshold_words & 0xFF);
   write(FIFO_CTRL2, (threshold_words >> 8) & 0x07);
-  write(FIFO_CTRL3, 0x09);  // gyro and accel into the FIFO, no decimation
-  write(FIFO_CTRL4, 0x00);
-  write(FIFO_CTRL5, (0x3 << 3) | 0x6);  // FIFO rate 52 Hz, continuous mode
 
-  // Double-tap on any axis, latched until TAP_SRC is read.
-  write(TAP_CFG, 0x8F);
-  write(TAP_THS_6D, 0x05);   // threshold 5 x (8 g / 32) = 1.25 g
-  write(INT_DUR2, 0x7F);     // taps up to ~540 ms apart
-  write(WAKE_UP_THS, 0x80);  // recognise double taps (not just single)
+  write(FIFO_CTRL3, 0b00001001);
+  //                  xx - Unused
+  //                    xxx - Gyro into the FIFO, no decimation
+  //                       xxx - Accel into the FIFO, no decimation
 
-  write(INT1_CTRL, 0x08);  // INT1 = FIFO threshold...
-  write(MD1_CFG, 0x08);    // ...or double-tap
+  // No third/fourth data set
+  write(FIFO_CTRL4, 0b00000000);
+
+  write(FIFO_CTRL5, 0b00011110);
+  //                  x - Unused
+  //                   xxxx - FIFO rate 52 Hz
+  //                       xxx - Continuous mode
+
+  // Double-tap detection
+  write(TAP_CFG, 0b10001111);
+  //               x - Enable the tap interrupt
+  //                xxx - No inactivity, no slope filter
+  //                   xxx - Taps on x, y and z
+  //                      x - Latch until TAP_SRC is read
+
+  write(TAP_THS_6D, 0b00000101);
+  //                  xxx - No 6D/4D
+  //                     xxxxx - Tap threshold 5 x (8 g / 32) = 1.25 g
+
+  write(INT_DUR2, 0b01111111);
+  //                xxxx - Taps up to 7 x 32 / 416 Hz = 540 ms apart
+  //                    xx - Max quiet time
+  //                      xx - Max shock time
+
+  write(WAKE_UP_THS, 0b10000000);
+  //                   x - Double taps, not just single
+  //                    xxxxxxx - No wake-up threshold
+
+  // INT1 interrupt sources
+  write(INT1_CTRL, 0b00001000);
+  //                 xxxx - Off
+  //                     x - INT1 = FIFO threshold...
+  //                      xxx - Off
+
+  write(MD1_CFG, 0b00001000);
+  //               xxxx - Off
+  //                   x - ...or double-tap
+  //                    xxx - Off
+
   pinMode(PIN_LSM6DS3TR_C_INT1, INPUT);
   overrun_ = false;
   return true;
 }
 
+// Reads complete samples out of the FIFO, returns how many
 int Imu::readFifo(RawSample* out, int max) {
   uint8_t status[2];
   if (!readBytes(FIFO_STATUS1, status, 2)) return 0;
-  uint16_t words = status[0] | ((status[1] & 0x07) << 8);  // unread 16-bit words
+  // Number of unread 16-bit words, and the overrun flag
+  uint16_t words = status[0] | ((status[1] & 0x07) << 8);
   if (status[1] & 0x40) overrun_ = true;
   if (words == 0) return 0;
 
-  // Skip to a sample boundary. The pattern register says which word comes
-  // next (0 = gyro x ... 5 = accel z).
+  // Skip to the start of a sample
+  // The pattern register says which word comes next (0 = gyro x, 5 = accel z)
   uint8_t pattern[2] = {0, 0};
   if (!readBytes(FIFO_STATUS3, pattern, 2)) return 0;
   uint16_t next_word = pattern[0] | ((pattern[1] & 0x03) << 8);
@@ -106,8 +163,9 @@ int Imu::readFifo(RawSample* out, int max) {
   int done = 0;
   while (done < wanted) {
     const int count = min(kSamplesPerRead, wanted - done);
-    // A burst read of FIFO_DATA_OUT wraps from 0x3F back to 0x3E by itself.
+    // A burst read of FIFO_DATA_OUT wraps from 0x3F back to 0x3E by itself
     if (!readBytes(FIFO_DATA_OUT_L, buf, count * kBytesPerSample)) break;
+    // Combine each low/high byte pair into a 16-bit value
     for (int s = 0; s < count; s++) {
       const uint8_t* p = buf + s * kBytesPerSample;
       for (int i = 0; i < 3; i++) {
@@ -120,6 +178,7 @@ int Imu::readFifo(RawSample* out, int max) {
   return done;
 }
 
+// TAP_SRC bit 4 = double tap (reading it clears the latch)
 bool Imu::doubleTapped() { return read(TAP_SRC) & 0x10; }
 
 bool Imu::takeOverrun() {
